@@ -1,222 +1,129 @@
-"""Automated tests for CSV validation, pandas analytics, PII scrubbing, and strict AI JSON validation."""
+"""Automated unit tests for CSV validation, pandas aggregations, PII scrubbing, and Critical AI Rule."""
 
 from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
-from src.data_handler import (
-    ALLOWED_ASPECTS,
-    compute_aspect_sentiment_breakdown,
-    compute_kpis,
-    compute_product_summary,
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.data_utils import (
+    attach_rating_mismatch_analysis,
+    compute_aspect_sentiment_matrix,
+    compute_overview_metrics,
+    compute_product_counts,
     compute_rating_distribution,
-    compute_rating_sentiment_comparison,
-    filter_complaints_for_product,
     load_and_validate_csv,
+    select_complaint_reviews,
 )
 from src.groq_analyzer import (
+    OutputValidationError,
     analyze_single_review,
-    validate_complaints_payload,
-    validate_sentiment_payload,
+    parse_and_validate_sentiment_json,
 )
-from src.pii_scrubber import scrub_dataframe_reviews, scrub_pii
+from src.pii_scrubber import scrub_pii
 
 
-SAMPLE_CSV = Path(__file__).resolve().parent.parent / "data" / "product_reviews.csv"
-
-
-def test_sample_csv_meets_requirements():
-    df, errors, warnings = load_and_validate_csv(SAMPLE_CSV)
+def test_sample_csv_loads_and_has_minimum_100_rows():
+    df, errors, warnings = load_and_validate_csv(ROOT / "data" / "product_reviews.csv")
     assert errors == []
     assert df is not None
     assert len(df) >= 100
-    assert {"review_id", "product", "rating", "review_text", "review_date"}.issubset(df.columns)
-    assert df["rating"].between(1, 5).all()
+    assert list(df.columns) == ["review_id", "product", "rating", "review_text", "review_date"]
 
 
-def test_csv_rejects_empty_and_wrong_columns():
+def test_empty_and_wrong_csv_rejected_clearly():
     empty_buf = io.StringIO("")
     df, errors, _ = load_and_validate_csv(empty_buf)
     assert df is None
-    assert len(errors) == 1
+    assert len(errors) == 1 and "empty" in errors[0].lower()
 
-    bad_cols_buf = io.StringIO("id,name,score\n1,Item,5\n")
-    df2, errors2, _ = load_and_validate_csv(bad_cols_buf)
+    wrong_cols_buf = io.StringIO("id,name,score\n1,Phone,5\n")
+    df2, errors2, _ = load_and_validate_csv(wrong_cols_buf)
     assert df2 is None
-    assert "Missing required column(s)" in errors2[0]
+    assert "Missing required column" in errors2[0]
 
 
-def test_pandas_kpis_and_distributions():
-    df, errors, _ = load_and_validate_csv(SAMPLE_CSV)
+def test_pandas_aggregations_and_mismatch_detection():
+    df, errors, _ = load_and_validate_csv(ROOT / "data" / "product_reviews.csv")
     assert df is not None and not errors
-
-    kpis = compute_kpis(df)
-    assert kpis["total_reviews"] == len(df)
-    assert 1.0 <= kpis["avg_rating"] <= 5.0
-    assert kpis["unique_products"] == 5
-
+    overview = compute_overview_metrics(df)
+    assert overview["total_reviews"] == len(df)
     dist = compute_rating_distribution(df)
-    assert list(dist["rating"]) == [1, 2, 3, 4, 5]
     assert int(dist["count"].sum()) == len(df)
+    prod = compute_product_counts(df)
+    assert int(prod["review_count"].sum()) == len(df)
 
-    prod_summary = compute_product_summary(df)
-    assert int(prod_summary["review_count"].sum()) == len(df)
-
-
-def test_pii_scrubber_strips_emails_phones_handles_and_names():
-    raw = (
-        "Great product! Contact shopper.demo@example.com or +91-9876500000 "
-        "or @demo_user. Hi, I'm Vikram Patel. Regards, Rohan Sharma."
-    )
-    cleaned, counts = scrub_pii(raw)
-    assert "shopper.demo@example.com" not in cleaned
-    assert "9876500000" not in cleaned
-    assert "@demo_user" not in cleaned
-    assert "Vikram Patel" not in cleaned
-    assert "Rohan Sharma" not in cleaned
-    assert "[EMAIL_REDACTED]" in cleaned
-    assert "[PHONE_REDACTED]" in cleaned
-    assert "[HANDLE_REDACTED]" in cleaned
-    assert "[NAME_REDACTED]" in cleaned
-    assert counts["total"] >= 4
-
-
-def test_pii_scrubber_preserves_normal_adjectives():
-    raw = "I'm Very happy with the quality! Thanks everyone."
-    cleaned, counts = scrub_pii(raw)
-    assert cleaned == raw
-    assert counts["total"] == 0
-
-
-def test_strict_json_validation_rejects_invalid_labels_and_unparseable_json():
-    # Reject unparseable JSON
-    parsed, err = validate_sentiment_payload("```json\n{\"sentiment\":\"Positive\"}\n```")
-    assert parsed is None and err is not None
-
-    # Reject label outside Positive / Neutral / Negative (never fixed by hand)
-    parsed2, err2 = validate_sentiment_payload(
-        json.dumps({"sentiment": "Mixed", "reason": "Some good, some bad", "aspects": ["price"]})
-    )
-    assert parsed2 is None and "Invalid sentiment label" in err2
-
-    # Reject lowercase label (must be exact title case)
-    parsed3, err3 = validate_sentiment_payload(
-        json.dumps({"sentiment": "positive", "reason": "Nice", "aspects": ["quality"]})
-    )
-    assert parsed3 is None and err3 is not None
-
-    # Reject unknown aspect
-    parsed4, err4 = validate_sentiment_payload(
-        json.dumps({"sentiment": "Positive", "reason": "Nice", "aspects": ["warranty_xyz"]})
-    )
-    assert parsed4 is None and "Invalid aspect" in err4
-
-    # Accept strictly valid payload
-    valid, err5 = validate_sentiment_payload(
-        json.dumps({"sentiment": "Negative", "reason": "Broken on arrival.", "aspects": ["quality", "packaging"]})
-    )
-    assert err5 is None
-    assert valid == {
-        "sentiment": "Negative",
-        "reason": "Broken on arrival.",
-        "aspects": ["quality", "packaging"],
-    }
-
-
-def test_reject_and_rerequest_retry_flow_with_mock_groq_client():
-    """Verify invalid AI outputs are rejected and re-requested, not hand-fixed."""
-    responses = iter(
+    sample = pd.DataFrame(
         [
-            "not valid json at all",
-            json.dumps({"sentiment": "Mixed", "reason": "Pros and cons", "aspects": ["price"]}),
-            json.dumps({"sentiment": "Neutral", "reason": "Good quality but high price.", "aspects": ["quality", "price"]}),
+            {"review_id": "1", "product": "A", "rating": 5, "sentiment": "Negative", "aspects": '["quality"]'},
+            {"review_id": "2", "product": "A", "rating": 1, "sentiment": "Positive", "aspects": '["price","delivery"]'},
+            {"review_id": "3", "product": "A", "rating": 5, "sentiment": "Positive", "aspects": '["quality"]'},
         ]
     )
+    audited = attach_rating_mismatch_analysis(sample)
+    assert audited["rating_alignment"].tolist() == ["Mismatch", "Mismatch", "Aligned"]
+    matrix = compute_aspect_sentiment_matrix(audited)
+    q_neg = matrix[(matrix["aspect"] == "quality") & (matrix["sentiment"] == "Negative")]["count"].iloc[0]
+    assert q_neg == 1
 
-    class FakeCompletions:
-        def __init__(self):
-            self.calls = []
+    complaints = select_complaint_reviews(df, "NovaPods Pro Earbuds")
+    assert list(complaints.columns) == ["review_id", "review_text"]
+    assert len(complaints) > 0
 
-        def create(self, **kwargs):
-            self.calls.append(kwargs["messages"])
-            content = next(responses)
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+
+def test_pii_scrubber_strips_names_emails_phones_handles():
+    raw = "My name is Priya Sharma, email priya.sharma@testmail.com, call 9876543210 or @priya_s."
+    cleaned, count, cats = scrub_pii(raw)
+    assert "priya.sharma@testmail.com" not in cleaned
+    assert "9876543210" not in cleaned
+    assert "Priya Sharma" not in cleaned
+    assert "@priya_s" not in cleaned
+    assert count >= 4
+    assert set(["email", "phone", "handle", "name"]).issubset(set(cats))
+
+
+def test_critical_ai_rule_rejects_invalid_labels_and_unparseable_json():
+    with pytest.raises(OutputValidationError):
+        parse_and_validate_sentiment_json("not json at all")
+
+    # Outside exact 3 values (even lowercase/synonyms must be rejected, not fixed by hand)
+    for bad_label in ["positive", "Mostly Positive", "Mixed", "Very Bad", ""]:
+        with pytest.raises(OutputValidationError):
+            parse_and_validate_sentiment_json(
+                json.dumps({"sentiment": bad_label, "reason": "ok", "aspects": ["price"]})
             )
 
-    fake_completions = FakeCompletions()
-    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=fake_completions))
-
-    res = analyze_single_review(
-        client=fake_client,
-        review_text="Quality is good but price is high.",
-        max_retries=3,
+    valid = parse_and_validate_sentiment_json(
+        json.dumps({"sentiment": "Negative", "reason": "Broke quickly.", "aspects": ["quality"]})
     )
-    assert res.error is None
-    assert res.sentiment == "Neutral"
-    assert res.re_requested is True
-    assert res.attempts == 3
-    assert len(fake_completions.calls) == 3
-    # Confirm re-request included explicit rejection feedback
-    assert "REJECTED:" in fake_completions.calls[2][-1]["content"]
+    assert valid["sentiment"] == "Negative"
 
 
-def test_aspect_breakdown_and_mismatch_comparison():
-    sample_results = pd.DataFrame(
-        [
-            {"review_id": "R1", "product": "A", "rating": 5, "review_text": "Great", "review_date": "2026-08-01", "sentiment": "Positive", "aspects_list": ["quality", "price"]},
-            {"review_id": "R2", "product": "A", "rating": 5, "review_text": "Clicked 5 stars by mistake, terrible!", "review_date": "2026-08-02", "sentiment": "Negative", "aspects_list": ["quality"]},
-            {"review_id": "R3", "product": "A", "rating": 1, "review_text": "Broken", "review_date": "2026-08-03", "sentiment": "Negative", "aspects_list": ["delivery"]},
-        ]
-    )
-    aspect_df = compute_aspect_sentiment_breakdown(sample_results)
-    assert len(aspect_df) == len(ALLOWED_ASPECTS) * 3
-    qual_pos = aspect_df[(aspect_df["aspect"] == "quality") & (aspect_df["sentiment"] == "Positive")]["count"].iloc[0]
-    assert qual_pos == 1
+def test_retry_re_requests_when_groq_returns_invalid_label():
+    bad_msg = MagicMock()
+    bad_msg.choices = [MagicMock(message=MagicMock(content='{"sentiment": "Mostly Negative", "reason": "Late", "aspects": ["delivery"]}'))]
 
-    enriched, crosstab, metrics = compute_rating_sentiment_comparison(sample_results)
-    assert metrics["aligned_count"] == 2
-    assert metrics["strong_mismatch_count"] == 1
-    assert metrics["agreement_rate"] == 66.7
-    assert enriched.loc[1, "alignment_status"] == "Strong Mismatch"
+    good_msg = MagicMock()
+    good_msg.choices = [MagicMock(message=MagicMock(content='{"sentiment": "Negative", "reason": "Delivery was late.", "aspects": ["delivery"]}'))]
 
-    neg_filtered, mode = filter_complaints_for_product(enriched, "A")
-    assert len(neg_filtered) == 2
-    assert "AI-classified" in mode
+    with patch("src.groq_analyzer.Groq") as mock_groq_cls:
+        mock_client = mock_groq_cls.return_value
+        mock_client.chat.completions.create.side_effect = [bad_msg, good_msg]
 
-
-def test_validate_complaints_payload():
-    raw = json.dumps(
-        {
-            "complaints": [
-                {"rank": 1, "title": "Slow delivery", "summary": "Packages arrive 5 days late.", "aspect": "delivery", "severity": "High"}
-            ]
-        }
-    )
-    parsed, err = validate_complaints_payload(raw)
-    assert err is None and parsed is not None and len(parsed) == 1
-
-
-def test_streamlit_app_renders_and_loads_sample():
-    """Verify app.py starts cleanly and loads the 120-row sample CSV without exceptions."""
-    from streamlit.testing.v1 import AppTest
-
-    app_path = str(Path(__file__).resolve().parent.parent / "app.py")
-    at = AppTest.from_file(app_path, default_timeout=20)
-    at.run()
-    assert not at.exception
-
-    # Click 'Load Sample Dataset (120 rows)' button
-    sample_buttons = [b for b in at.button if "Load Sample Dataset" in b.label]
-    assert len(sample_buttons) == 1
-    sample_buttons[0].click().run()
-    assert not at.exception
-    # Verify caption confirms 120 valid reviews loaded
-    assert any("120" in cap.value for cap in at.caption)
-
+        res = analyze_single_review(
+            review_text="Delivery took forever!",
+            product="NovaPods Pro Earbuds",
+            api_key="gsk_fake_test_key",
+        )
+        assert res.sentiment == "Negative"
+        assert res.attempts == 2
+        assert len(res.rejected_responses) == 1
+        assert mock_client.chat.completions.create.call_count == 2

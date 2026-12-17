@@ -1,98 +1,69 @@
-"""Responsible AI PII scrubber to strip customer names, emails, phones, and handles before LLM calls."""
+"""Responsible AI PII scrubber for stripping names, emails, phones, and handles before API calls."""
 
 from __future__ import annotations
 
 import re
-import pandas as pd
+from typing import Dict, List, Tuple
 
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-PHONE_RE = re.compile(
-    r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{4,5}(?!\w)"
+EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+PHONE_PATTERN = re.compile(
+    r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)?\d{3}[\s.-]?\d{4}(?!\w)"
 )
-HANDLE_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{2,30}\b")
+HANDLE_PATTERN = re.compile(r"(?<!\w)@[A-Za-z0-9_]{2,30}\b")
 
-# Common customer self-introduction and sign-off patterns containing names
-INTRO_NAME_RE = re.compile(
-    r"\b((?i:my name is|i['’]?m|i am|this is))\s+([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)\b"
-)
-SIGNOFF_NAME_RE = re.compile(
-    r"\b((?i:regards|thanks|thank you|sincerely|cheers|from|by|signed))\s*[,:-]?\s+"
-    r"([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)\b"
+# Common explicit self-identification / signature patterns for customer names
+NAME_INTRO_PATTERN = re.compile(
+    r"\b(?:my name is|i am|i'm|name\s*[:\-]|customer\s*[:\-]|signed\s*[:\-]|regards\s*,|thanks\s*,)\s+"
+    r"([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)",
+    flags=re.IGNORECASE,
 )
 
 
-def scrub_pii(text: str) -> tuple[str, dict[str, int]]:
-    """Strip emails, phone numbers, social handles, and detected customer names.
+def scrub_pii(text: str) -> Tuple[str, int, List[str]]:
+    """Strip customer emails, phone numbers, @handles, and explicit name signatures.
 
     Returns:
-        (sanitized_text, redaction_counts_dict)
+        (scrubbed_text, total_redactions, redaction_categories)
     """
     if not isinstance(text, str) or not text:
-        return "", {"emails": 0, "phones": 0, "handles": 0, "names": 0, "total": 0}
+        return "", 0, []
 
-    counts = {"emails": 0, "phones": 0, "handles": 0, "names": 0}
+    cleaned = text
+    redaction_counts: Dict[str, int] = {}
 
-    cleaned, counts["emails"] = EMAIL_RE.subn("[EMAIL_REDACTED]", text)
-    cleaned, counts["handles"] = HANDLE_RE.subn("[HANDLE_REDACTED]", cleaned)
-    cleaned, counts["phones"] = PHONE_RE.subn("[PHONE_REDACTED]", cleaned)
+    def _replace(pattern: re.Pattern[str], token: str, label: str, source: str) -> str:
+        matches = pattern.findall(source)
+        if matches:
+            redaction_counts[label] = redaction_counts.get(label, 0) + len(matches)
+            return pattern.sub(token, source)
+        return source
 
-    # Strip customer names from intro phrases ("Hi, I'm Vikram Patel")
-    def _replace_intro(match: re.Match[str]) -> str:
-        # Avoid false positives on common non-name words like "I'm Very", "I'm Super"
-        candidate = match.group(2)
-        non_names = {
-            "Very", "Super", "Really", "Happy", "Sorry", "Glad", "Sure",
-            "Disappointed", "Impressed", "Satisfied", "Using", "Buying", "Not",
+    cleaned = _replace(EMAIL_PATTERN, "[EMAIL]", "email", cleaned)
+    cleaned = _replace(PHONE_PATTERN, "[PHONE]", "phone", cleaned)
+    cleaned = _replace(HANDLE_PATTERN, "[HANDLE]", "handle", cleaned)
+
+    # Replace only the captured name portion in explicit name intros/signatures
+    name_hits = 0
+
+    def _name_sub(match: re.Match[str]) -> str:
+        nonlocal name_hits
+        full = match.group(0)
+        name_part = match.group(1)
+        # Avoid masking common non-name words after "I am" like "I am Happy" / "I am Disappointed"
+        stop_words = {
+            "happy", "very", "really", "so", "extremely", "totally",
+            "disappointed", "satisfied", "writing", "not", "glad",
+            "impressed", "upset", "frustrated", "surprised", "returning",
         }
-        if candidate.split()[0] in non_names:
-            return match.group(0)
-        counts["names"] += 1
-        return f"{match.group(1)} [NAME_REDACTED]"
+        first_word = name_part.split()[0].lower()
+        if first_word in stop_words:
+            return full
+        name_hits += 1
+        return full[: match.start(1) - match.start(0)] + "[CUSTOMER]"
 
-    cleaned = INTRO_NAME_RE.sub(_replace_intro, cleaned)
+    cleaned = NAME_INTRO_PATTERN.sub(_name_sub, cleaned)
+    if name_hits:
+        redaction_counts["name"] = name_hits
 
-    # Strip customer names from sign-off phrases ("Regards, Rohan Sharma.")
-    def _replace_signoff(match: re.Match[str]) -> str:
-        candidate = match.group(2)
-        non_names = {
-            "Amazon", "Flipkart", "Support", "Team", "Customer", "Service",
-            "Seller", "Delivery", "Courier", "Guys", "Everyone", "All",
-        }
-        if candidate.split()[0] in non_names:
-            return match.group(0)
-        counts["names"] += 1
-        return f"{match.group(1)}, [NAME_REDACTED]"
-
-    cleaned = SIGNOFF_NAME_RE.sub(_replace_signoff, cleaned)
-
-    counts["total"] = sum(counts.values())
-    return cleaned, counts
-
-
-def scrub_dataframe_reviews(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Return a copy of df with 'sanitized_text' and redaction telemetry added."""
-    out = df.copy()
-    totals = {"emails": 0, "phones": 0, "handles": 0, "names": 0, "rows_redacted": 0, "total": 0}
-
-    sanitized_list: list[str] = []
-    redacted_flags: list[bool] = []
-    redacted_details: list[str] = []
-
-    for raw in out["review_text"].astype(str):
-        cleaned, counts = scrub_pii(raw)
-        sanitized_list.append(cleaned)
-        has_redaction = counts["total"] > 0
-        redacted_flags.append(has_redaction)
-        if has_redaction:
-            totals["rows_redacted"] += 1
-            for k in ("emails", "phones", "handles", "names", "total"):
-                totals[k] += counts[k]
-            parts = [f"{v} {k}" for k, v in counts.items() if k != "total" and v > 0]
-            redacted_details.append(", ".join(parts))
-        else:
-            redacted_details.append("None")
-
-    out["sanitized_text"] = sanitized_list
-    out["pii_redacted"] = redacted_flags
-    out["pii_summary"] = redacted_details
-    return out, totals
+    total = sum(redaction_counts.values())
+    return cleaned, total, sorted(redaction_counts.keys())

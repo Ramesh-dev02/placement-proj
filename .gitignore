@@ -1,19 +1,9 @@
-# Environment & Secrets (NEVER commit real keys)
 .env
-.env.local
 .streamlit/secrets.toml
-
-# Python
 __pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
 .pytest_cache/
+*.py[cod]
+*.egg-info/
 .venv/
 venv/
-
-# OS & Editors
 .DS_Store
-Thumbs.db
-.vscode/
-.idea/

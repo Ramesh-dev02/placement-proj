@@ -1,1 +1,1 @@
-"""Core modules for Customer Review Sentiment Analyzer."""
+"""Customer Review Sentiment Analyzer package."""
