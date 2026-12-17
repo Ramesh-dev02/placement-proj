@@ -463,7 +463,7 @@ def main() -> None:
     # =========================================================================
     with tab1:
         st.subheader("Uploaded Reviews Preview")
-        st.dataframe(df, use_container_width=True, height=310)
+        st.dataframe(df, width="stretch", height=310)
 
         col_left, col_right = st.columns(2)
         with col_left:
@@ -482,8 +482,8 @@ def main() -> None:
                 texttemplate="%{text}%", textposition="outside", showlegend=False
             )
             fig_rating.update_coloraxes(showscale=False)
-            st.plotly_chart(style_dark_plotly(fig_rating, 340), use_container_width=True)
-            st.dataframe(rating_dist[["rating_label", "count", "percentage"]], use_container_width=True, hide_index=True)
+            st.plotly_chart(style_dark_plotly(fig_rating, 340), width="stretch")
+            st.dataframe(rating_dist[["rating_label", "count", "percentage"]], width="stretch", hide_index=True)
 
         with col_right:
             st.markdown("#### Review Counts & Avg Rating per Product (Pandas)")
@@ -500,8 +500,8 @@ def main() -> None:
             )
             fig_prod.update_traces(texttemplate="%{text} ★", textposition="outside")
             fig_prod.update_layout(yaxis=dict(categoryorder="total ascending"))
-            st.plotly_chart(style_dark_plotly(fig_prod, 340), use_container_width=True)
-            st.dataframe(prod_counts, use_container_width=True, hide_index=True)
+            st.plotly_chart(style_dark_plotly(fig_prod, 340), width="stretch")
+            st.dataframe(prod_counts, width="stretch", hide_index=True)
 
     # =========================================================================
     # TAB 2: AI Sentiment & Aspects (Groq API)
@@ -529,7 +529,7 @@ def main() -> None:
             )
         with c_btn:
             st.markdown("<div style='height: 1.7rem;'></div>", unsafe_allow_html=True)
-            run_btn = st.button("🚀 Analyze via Groq", type="primary", use_container_width=True)
+            run_btn = st.button("🚀 Analyze via Groq", type="primary", width="stretch")
 
         if run_btn:
             if not active_api_key:
@@ -564,7 +564,7 @@ def main() -> None:
                     options=sorted(df["product"].unique().tolist()),
                     key="playground_prod",
                 )
-                test_one_btn = st.button("Analyze Single Review", use_container_width=True)
+                test_one_btn = st.button("Analyze Single Review", width="stretch")
 
             if test_one_btn:
                 if not active_api_key:
@@ -622,7 +622,7 @@ def main() -> None:
                     category_orders={"sentiment": ["Positive", "Neutral", "Negative"]},
                     labels={"aspect_label": "Product Aspect", "count": "Mentions", "sentiment": "Sentiment"},
                 )
-                st.plotly_chart(style_dark_plotly(fig_aspect, 370), use_container_width=True)
+                st.plotly_chart(style_dark_plotly(fig_aspect, 370), width="stretch")
             else:
                 st.warning("No valid aspect mentions found in the analyzed subset.")
 
@@ -659,7 +659,7 @@ def main() -> None:
                 "pii_redactions",
                 "review_text",
             ]
-            st.dataframe(filtered_res[display_cols], use_container_width=True, height=380)
+            st.dataframe(filtered_res[display_cols], width="stretch", height=380)
 
             csv_bytes = filtered_res[display_cols].to_csv(index=False).encode("utf-8")
             st.download_button(
@@ -667,7 +667,7 @@ def main() -> None:
                 data=csv_bytes,
                 file_name="sentiment_analysis_results.csv",
                 mime="text/csv",
-                use_container_width=False,
+                width="content",
             )
 
     # =========================================================================
@@ -797,7 +797,7 @@ def main() -> None:
                             "review_text",
                         ]
                     ],
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             rejected_rows = results_df_audit[results_df_audit["rejected_outputs"].astype(str).str.len() > 0]
@@ -805,7 +805,7 @@ def main() -> None:
                 st.markdown("#### Rejected & Retried LLM Outputs Log")
                 st.dataframe(
                     rejected_rows[["review_id", "attempts", "sentiment", "rejected_outputs"]],
-                    use_container_width=True,
+                    width="stretch",
                 )
 
 
