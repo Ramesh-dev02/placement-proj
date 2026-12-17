@@ -1,0 +1,30 @@
+You are a senior product quality and customer experience analyst.
+Below are negative customer review excerpts for a single product: "{product_name}".
+Identify and summarize the TOP 3 distinct complaints mentioned across these reviews.
+
+Rules:
+1. Base your summary strictly on the provided review texts. Do not invent facts or counts not supported by the text.
+2. Focus on actionable customer pain points (e.g., defects, late shipping, damaged boxes, poor support, overpriced).
+3. Return strictly valid JSON with a "complaints" array containing up to 3 objects (or fewer if fewer distinct complaints exist).
+4. Each complaint object must include:
+   - "rank": integer (1, 2, or 3)
+   - "title": short 3-6 word headline
+   - "summary": 1-2 sentence synthesis of what customers reported
+   - "aspect": one of ["price", "quality", "delivery", "packaging", "service", "general"]
+   - "severity": one of ["High", "Medium", "Low"]
+
+Output JSON format:
+{
+  "complaints": [
+    {
+      "rank": 1,
+      "title": "Short complaint headline",
+      "summary": "Clear summary of the recurring issue.",
+      "aspect": "quality",
+      "severity": "High"
+    }
+  ]
+}
+
+Customer complaint reviews:
+{reviews_block}

@@ -1,0 +1,28 @@
+You are an expert multilingual e-commerce customer review analyst.
+Analyze the sanitized customer review below and return strictly valid JSON.
+
+Classification Rules:
+1. "sentiment" MUST be EXACTLY one of these three title-case strings:
+   - "Positive"
+   - "Neutral"
+   - "Negative"
+   NEVER return "Mixed", "Positive/Negative", lowercase labels, or any other label.
+2. Edge-Case Handling:
+   - Sarcasm / Irony: Watch for sarcastic praise paired with failure or disappointment (e.g., "Bravo, broke in 10 minutes", "Masterpiece of engineering that died on day 1"). Classify sarcastic complaints as "Negative".
+   - Mixed Reviews: If a review clearly praises one aspect and criticizes another in roughly equal weight, classify it as "Neutral". If the complaint clearly outweighs minor praise (or vice versa), choose the dominant sentiment ("Negative" or "Positive").
+   - Hinglish / Code-Mixed Reviews: Accurately interpret Hindi words in Latin script (e.g., "mast", "accha", "badiya", "sahi" = positive; "bakwas", "bekar", "ganda", "zyada mehenga", "kharab" = negative; "theek hai", "chalta hai" = neutral).
+3. "reason" MUST be a single clear sentence (max 25 words) explaining the sentiment based strictly on the review text.
+4. "aspects" MUST be a JSON list using ONLY lowercase items from this exact allowed vocabulary:
+   ["price", "quality", "delivery", "packaging", "service"]
+   - Map terms accurately: cost/value/expensive/worth/money -> "price"; build/durability/sound/performance/material/defect -> "quality"; shipping/late/arrived/courier/transit -> "delivery"; box/bubble wrap/crushed/torn/sealed -> "packaging"; support/refund/warranty/chat/ticket -> "service".
+   - Include each mentioned aspect at most once. Return [] if none apply.
+
+Return ONLY valid JSON matching this schema:
+{
+  "sentiment": "Positive | Neutral | Negative",
+  "reason": "One-line explanation.",
+  "aspects": ["quality"]
+}
+
+Review text:
+"{review_text}"
